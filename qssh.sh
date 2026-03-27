@@ -1,34 +1,236 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -euo pipefail
+umask 077
 
-C_BOLD_BLUE="\033[1;34m"
-C_BOLD_GREEN="\033[1;32m"
-C_BOLD_YELLOW="\033[1;33m"
-C_BOLD_RED="\033[1;31m"
-C_BOLD_CYAN="\033[1;36m"
-C_BOLD_MAGENTA="\033[1;35m"
-C_BOLD_WHITE="\033[1;37m"
-C_RESET="\033[0m"
+readonly C_BOLD_BLUE="\033[1;34m"
+readonly C_BOLD_GREEN="\033[1;32m"
+readonly C_BOLD_YELLOW="\033[1;33m"
+readonly C_BOLD_RED="\033[1;31m"
+readonly C_BOLD_CYAN="\033[1;36m"
+readonly C_BOLD_MAGENTA="\033[1;35m"
+readonly C_BOLD_WHITE="\033[1;37m"
+readonly C_DIM="\033[2m"
+readonly C_RESET="\033[0m"
 
-CONFIG_FILE="$HOME/.ssh/qssh.ini"
-BIN_PATH="$PREFIX/bin/qssh"
-mkdir -p "$(dirname "$CONFIG_FILE")"
-touch "$CONFIG_FILE"
-chmod 600 "$CONFIG_FILE"
+readonly CONFIG_FILE="$HOME/.ssh/qssh.ini"
+readonly BIN_PATH="$PREFIX/bin/qssh"
 
-err() { echo -e "${C_BOLD_RED}错误: $*${C_RESET}" >&2; }
-info() { echo -e "${C_BOLD_GREEN}$*${C_RESET}"; }
-warn() { echo -e "${C_BOLD_YELLOW}$*${C_RESET}"; }
+init_storage() {
+    mkdir -p "$(dirname "$CONFIG_FILE")"
+    touch "$CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
+}
 
-check_dependencies() {
-    if ! command -v ssh &>/dev/null; then
-        warn "安装 openssh..."
-        pkg install -y openssh || { err "请手动安装 openssh"; exit 1; }
+err() {
+    echo -e "${C_BOLD_RED}错误: $*${C_RESET}" >&2
+}
+
+info() {
+    echo -e "${C_BOLD_GREEN}$*${C_RESET}"
+}
+
+warn() {
+    echo -e "${C_BOLD_YELLOW}$*${C_RESET}" >&2
+}
+
+note() {
+    echo -e "${C_BOLD_CYAN}$*${C_RESET}"
+}
+
+command_exists() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+print_hidden_prompt_newline() {
+    printf '\n' >&2
+}
+
+print_line() {
+    printf '%b%s%b\n' "$C_DIM" "────────────────────────────────────────" "$C_RESET"
+}
+
+print_title() {
+    local title="$1"
+    print_line
+    echo -e "${C_BOLD_BLUE}${title}${C_RESET}"
+    print_line
+}
+
+show_stats_line() {
+    local count
+    count="$(list_sections | awk 'NF {c++} END {print c+0}')"
+    echo -e "${C_DIM}配置文件:${C_RESET} ${CONFIG_FILE}  ${C_DIM}配置数:${C_RESET} ${count}"
+}
+
+print_menu_item() {
+    local color="$1"
+    local index="$2"
+    local label="$3"
+    local desc="${4:-}"
+
+    printf ' %b%s) %s%b' "$color" "$index" "$label" "$C_RESET"
+    if [[ -n "$desc" ]]; then
+        printf '  %b%s%b' "$C_DIM" "$desc" "$C_RESET"
     fi
-    if ! command -v sshpass &>/dev/null; then
-        warn "安装 sshpass..."
-        pkg install -y sshpass || { err "请手动安装 sshpass"; exit 1; }
+    printf '\n'
+}
+
+prompt_text() {
+    local -n out_ref="$1"
+    local prompt="$2"
+    local default="${3-__NO_DEFAULT__}"
+    local input_value
+
+    if [[ "$default" == "__NO_DEFAULT__" ]]; then
+        printf '%b%s%b' "$C_BOLD_CYAN" "$prompt: " "$C_RESET" >&2
+        IFS= read -r input_value
+    else
+        printf '%b%s [%s]: %b' "$C_BOLD_CYAN" "$prompt" "$default" "$C_RESET" >&2
+        IFS= read -r input_value
+        input_value=${input_value:-$default}
     fi
+
+    out_ref="$input_value"
+}
+
+prompt_secret() {
+    local -n out_ref="$1"
+    local prompt="$2"
+    local input_value
+
+    printf '%b%s%b' "$C_BOLD_CYAN" "$prompt: " "$C_RESET" >&2
+    IFS= read -rs input_value
+    print_hidden_prompt_newline
+    out_ref="$input_value"
+}
+
+prompt_yes_no() {
+    local prompt="$1"
+    local default_answer="${2:-N}"
+    local answer
+
+    while true; do
+        printf '%b%s%b' "$C_BOLD_CYAN" "$prompt" "$C_RESET" >&2
+        IFS= read -r answer
+        answer=${answer:-$default_answer}
+        case "$answer" in
+            y|Y|yes|YES) return 0 ;;
+            n|N|no|NO) return 1 ;;
+            *) err "请输入 y 或 n" ;;
+        esac
+    done
+}
+
+expand_path() {
+    local path="${1:-}"
+    if [[ "$path" == "~" ]]; then
+        printf '%s' "$HOME"
+    elif [[ "$path" == ~/* ]]; then
+        printf '%s/%s' "$HOME" "${path#~/}"
+    else
+        printf '%s' "$path"
+    fi
+}
+
+is_valid_section_name() {
+    [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]
+}
+
+is_valid_username() {
+    [[ -n "$1" && "$1" != *[[:space:]]* ]]
+}
+
+is_valid_hostname() {
+    [[ -n "$1" && "$1" != *[[:space:]]* ]]
+}
+
+is_valid_port() {
+    [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 65535 ))
+}
+
+normalize_auth_type() {
+    local raw="${1:-}"
+    case "$raw" in
+        key|KEY|k|K) printf '%s' "key" ;;
+        password_prompt|PASSWORD_PROMPT|prompt|PROMPT) printf '%s' "password_prompt" ;;
+        password_saved|PASSWORD_SAVED|password|PASSWORD|p|P) printf '%s' "password_saved" ;;
+        *) return 1 ;;
+    esac
+}
+
+auth_type_label() {
+    local auth_type="${1:-}"
+    case "$auth_type" in
+        key) printf '%s' "密钥" ;;
+        password_prompt) printf '%s' "密码(连接时输入)" ;;
+        password_saved) printf '%s' "密码(已保存)" ;;
+        *) printf '%s' "$auth_type" ;;
+    esac
+}
+
+auth_type_color() {
+    local auth_type="${1:-}"
+    case "$auth_type" in
+        key) printf '%s' "$C_BOLD_GREEN" ;;
+        password_prompt) printf '%s' "$C_BOLD_CYAN" ;;
+        password_saved) printf '%s' "$C_BOLD_YELLOW" ;;
+        *) printf '%s' "$C_BOLD_WHITE" ;;
+    esac
+}
+
+section_exists() {
+    local section="$1"
+    list_sections | grep -Fxq -- "$section"
+}
+
+assert_single_line_value() {
+    local field_name="$1"
+    local field_value="${2:-}"
+    if [[ "$field_value" == *$'\n'* || "$field_value" == *$'\r'* ]]; then
+        err "$field_name 不能包含换行符"
+        return 1
+    fi
+}
+
+check_openssh_tools() {
+    if command_exists ssh && command_exists sftp; then
+        return 0
+    fi
+
+    warn "未检测到完整的 openssh 工具（需要 ssh + sftp）"
+    if command_exists pkg && prompt_yes_no "是否现在安装 openssh? [Y/n]: " "Y"; then
+        pkg install -y openssh || {
+            err "安装 openssh 失败，请手动安装后重试"
+            exit 1
+        }
+        info "openssh 安装完成"
+    fi
+
+    if command_exists ssh && command_exists sftp; then
+        return 0
+    fi
+
+    err "缺少 ssh 或 sftp，请先安装 openssh"
+    exit 1
+}
+
+ensure_sshpass() {
+    if command_exists sshpass; then
+        return 0
+    fi
+
+    warn "当前连接方式需要 sshpass"
+    if command_exists pkg && prompt_yes_no "是否现在安装 sshpass? [Y/n]: " "Y"; then
+        pkg install -y sshpass || {
+            err "安装 sshpass 失败，请手动安装后重试"
+            exit 1
+        }
+        info "sshpass 安装完成"
+        return 0
+    fi
+
+    err "缺少 sshpass，无法使用密码认证连接"
+    return 1
 }
 
 install_qssh() {
@@ -41,7 +243,10 @@ install_qssh() {
 }
 
 ini_get() {
-    local target_section="$1" key="$2" line cur_section val in_section=0
+    local target_section="$1"
+    local key="$2"
+    local line cur_section val in_section=0
+
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%$'\r'}"
         if [[ "$line" =~ ^\[(.*)\]$ ]]; then
@@ -55,12 +260,28 @@ ini_get() {
             return 0
         fi
     done < "$CONFIG_FILE"
+
     return 1
 }
 
 ini_set_section() {
-    local section="$1" username="$2" hostname="$3" port="$4" auth_type="$5" auth_value="$6"
-    local tmp in_section=0 line cur_section line_orig
+    local section="$1"
+    local username="$2"
+    local hostname="$3"
+    local port="$4"
+    local auth_type="$5"
+    local auth_value="$6"
+    local tmp
+    local in_section=0
+    local line cur_section line_orig
+
+    assert_single_line_value "配置名称" "$section" || return 1
+    assert_single_line_value "用户名" "$username" || return 1
+    assert_single_line_value "主机" "$hostname" || return 1
+    assert_single_line_value "端口" "$port" || return 1
+    assert_single_line_value "认证类型" "$auth_type" || return 1
+    assert_single_line_value "认证值" "$auth_value" || return 1
+
     tmp="$(mktemp)"
     while IFS= read -r line || [[ -n "$line" ]]; do
         line_orig="$line"
@@ -71,6 +292,7 @@ ini_set_section() {
         fi
         [[ $in_section -eq 0 ]] && printf '%s\n' "$line_orig" >> "$tmp"
     done < "$CONFIG_FILE"
+
     {
         printf '[%s]\n' "$section"
         printf 'username = %s\n' "$username"
@@ -79,13 +301,17 @@ ini_set_section() {
         printf 'auth_type = %s\n' "$auth_type"
         printf 'auth_value = %s\n\n' "$auth_value"
     } >> "$tmp"
+
     mv "$tmp" "$CONFIG_FILE"
     chmod 600 "$CONFIG_FILE"
 }
 
 ini_delete_section() {
     local section="$1"
-    local tmp line cur_section in_section=0 line_orig
+    local tmp
+    local line cur_section line_orig
+    local in_section=0
+
     tmp="$(mktemp)"
     while IFS= read -r line || [[ -n "$line" ]]; do
         line_orig="$line"
@@ -96,173 +322,557 @@ ini_delete_section() {
         fi
         [[ $in_section -eq 0 ]] && printf '%s\n' "$line_orig" >> "$tmp"
     done < "$CONFIG_FILE"
+
     mv "$tmp" "$CONFIG_FILE"
     chmod 600 "$CONFIG_FILE"
 }
 
 list_sections() {
-    awk '/^\[.*\]$/ { gsub(/\[|\]/,""); print $0 }' "$CONFIG_FILE"
+    awk '/^\[.*\]$/ { gsub(/\[|\]/, ""); print $0 }' "$CONFIG_FILE"
 }
 
 print_menu() {
-    echo ""
-    echo -e "${C_BOLD_BLUE}====== SSH 快捷连接工具 ======${C_RESET}"
-    echo -e "${C_BOLD_GREEN}1. 添加配置${C_RESET}"
-    echo -e "${C_BOLD_CYAN}2. 连接服务器${C_RESET}"
-    echo -e "${C_BOLD_MAGENTA}3. 编辑配置${C_RESET}"
-    echo -e "${C_BOLD_RED}4. 删除配置${C_RESET}"
-    echo -e "${C_BOLD_BLUE}0. 退出${C_RESET}"
+    echo
+    print_title "qssh · SSH / SFTP 快捷连接"
+    show_stats_line
+    print_menu_item "$C_BOLD_GREEN" "1" "添加配置" "新建连接配置"
+    print_menu_item "$C_BOLD_CYAN" "2" "SSH 连接" "打开远程终端"
+    print_menu_item "$C_BOLD_MAGENTA" "3" "SFTP 连接" "进入文件传输会话"
+    print_menu_item "$C_BOLD_WHITE" "4" "编辑配置" "修改主机、端口、认证"
+    print_menu_item "$C_BOLD_RED" "5" "删除配置" "移除已有配置"
+    print_menu_item "$C_BOLD_BLUE" "0" "退出" "结束程序"
 }
 
 ensure_config_nonempty() {
-    [[ -z "$(list_sections)" ]] && { warn "当前没有任何 SSH 配置"; return 1; }
+    [[ -z "$(list_sections)" ]] && {
+        warn "当前没有任何配置，请先添加"
+        return 1
+    }
     return 0
 }
 
-add_ssh_config() {
-    echo -e "${C_BOLD_BLUE}=> 添加新配置${C_RESET}"
+prompt_for_section_name() {
+    local -n out_ref="$1"
+    local current="${2:-}"
+    local value
+
     while true; do
-        read -rp "配置名称: " section
-        [[ -z "$section" ]] && { err "配置名不能为空"; continue; }
-        if list_sections | grep -qx "$section"; then
+        if [[ -n "$current" ]]; then
+            prompt_text value "配置名称" "$current"
+        else
+            prompt_text value "配置名称"
+        fi
+
+        [[ -n "$value" ]] || {
+            err "配置名不能为空"
+            continue
+        }
+        is_valid_section_name "$value" || {
+            err "配置名仅支持字母、数字、点、下划线和短横线"
+            continue
+        }
+        if [[ "$value" != "$current" ]] && section_exists "$value"; then
             err "配置名已存在，请重新输入"
             continue
         fi
-        break
+
+        out_ref="$value"
+        return 0
     done
-    read -rp "用户名 (默认 root): " username; username=${username:-root}
-    read -rp "主机: " hostname
-    [[ -z "$hostname" ]] && { err "主机不能为空"; return; }
-    read -rp "端口 (默认 22): " port; port=${port:-22}
-    read -rp "认证方式 密码(p)/密钥(k) [p/k]: " auth_choice
-    if [[ "$auth_choice" == "k" ]]; then
-        read -rp "私钥路径 (默认 ~/.ssh/id_rsa): " key_path
-        ini_set_section "$section" "$username" "$hostname" "$port" "key" "${key_path:-$HOME/.ssh/id_rsa}"
+}
+
+prompt_for_username() {
+    local -n out_ref="$1"
+    local current="${2:-root}"
+    local value
+
+    while true; do
+        prompt_text value "用户名" "$current"
+        is_valid_username "$value" || {
+            err "用户名不能为空且不能包含空白字符"
+            continue
+        }
+        out_ref="$value"
+        return 0
+    done
+}
+
+prompt_for_hostname() {
+    local -n out_ref="$1"
+    local current="${2:-}"
+    local value
+
+    while true; do
+        if [[ -n "$current" ]]; then
+            prompt_text value "主机" "$current"
+        else
+            prompt_text value "主机"
+        fi
+
+        is_valid_hostname "$value" || {
+            err "主机不能为空且不能包含空白字符"
+            continue
+        }
+        out_ref="$value"
+        return 0
+    done
+}
+
+prompt_for_port() {
+    local -n out_ref="$1"
+    local current="${2:-22}"
+    local value
+
+    while true; do
+        prompt_text value "端口" "$current"
+        is_valid_port "$value" || {
+            err "端口必须是 1-65535 之间的数字"
+            continue
+        }
+        out_ref="$value"
+        return 0
+    done
+}
+
+prompt_for_key_path() {
+    local -n out_ref="$1"
+    local current="${2:-$HOME/.ssh/id_rsa}"
+    local value expanded
+
+    while true; do
+        prompt_text value "私钥路径" "$current"
+        expanded="$(expand_path "$value")"
+
+        if [[ ! -f "$expanded" ]]; then
+            warn "文件不存在: $expanded"
+            if ! prompt_yes_no "仍然保存这个路径吗? [y/N]: " "N"; then
+                continue
+            fi
+        elif [[ ! -r "$expanded" ]]; then
+            err "私钥文件不可读: $expanded"
+            continue
+        fi
+
+        out_ref="$expanded"
+        return 0
+    done
+}
+
+prompt_for_password_mode() {
+    local -n out_ref="$1"
+    local current_type="${2:-password_prompt}"
+    local default_choice="N"
+
+    [[ "$current_type" == "password_saved" ]] && default_choice="Y"
+
+    if prompt_yes_no "保存密码到本地配置文件? [${default_choice}/$( [[ "$default_choice" == "Y" ]] && printf 'n' || printf 'y' )]: " "$default_choice"; then
+        out_ref="password_saved"
     else
-        read -rsp "密码（不显示）: " password; echo
-        ini_set_section "$section" "$username" "$hostname" "$port" "password" "$password"
+        out_ref="password_prompt"
     fi
+}
+
+prompt_for_saved_password() {
+    local -n out_ref="$1"
+    local current_password="${2:-}"
+    local value
+
+    while true; do
+        if [[ -n "$current_password" ]]; then
+            prompt_secret value "密码（留空则保持当前已保存密码）"
+            value=${value:-$current_password}
+        else
+            prompt_secret value "密码（不显示）"
+        fi
+
+        [[ -n "$value" ]] || {
+            err "密码不能为空"
+            continue
+        }
+
+        assert_single_line_value "认证值" "$value" || continue
+        out_ref="$value"
+        return 0
+    done
+}
+
+prompt_for_auth_settings() {
+    local -n out_type_ref="$1"
+    local -n out_value_ref="$2"
+    local current_type="${3:-password_prompt}"
+    local current_value="${4:-}"
+    local auth_choice
+    local selected_auth_type
+    local selected_auth_value
+    local default_choice="p"
+
+    [[ "$current_type" == "key" ]] && default_choice="k"
+
+    note "认证方式：${C_BOLD_GREEN}k${C_RESET}${C_BOLD_CYAN}=密钥  ${C_BOLD_YELLOW}p${C_RESET}${C_BOLD_CYAN}=密码${C_RESET}"
+
+    while true; do
+        prompt_text auth_choice "认证方式 密码(p)/密钥(k)" "$default_choice"
+        case "$auth_choice" in
+            k|K|key|KEY)
+                selected_auth_type="key"
+                if [[ "$current_type" == "key" ]]; then
+                    prompt_for_key_path selected_auth_value "$current_value"
+                else
+                    prompt_for_key_path selected_auth_value
+                fi
+                out_type_ref="$selected_auth_type"
+                out_value_ref="$selected_auth_value"
+                return 0
+                ;;
+            p|P|password|PASSWORD)
+                prompt_for_password_mode selected_auth_type "$current_type"
+                if [[ "$selected_auth_type" == "password_saved" ]]; then
+                    if [[ "$current_type" == "password_saved" ]]; then
+                        prompt_for_saved_password selected_auth_value "$current_value"
+                    else
+                        prompt_for_saved_password selected_auth_value
+                    fi
+                    warn "已选择保存密码到本地配置文件，请确认设备本身受保护"
+                else
+                    selected_auth_value=""
+                fi
+                out_type_ref="$selected_auth_type"
+                out_value_ref="$selected_auth_value"
+                return 0
+                ;;
+            *) err "请输入 p 或 k" ;;
+        esac
+    done
+}
+
+load_section_config() {
+    local section="$1"
+    local -n out_username_ref="$2"
+    local -n out_hostname_ref="$3"
+    local -n out_port_ref="$4"
+    local -n out_auth_type_ref="$5"
+    local -n out_auth_value_ref="$6"
+    local username_value hostname_value port_value auth_type_value auth_value_value
+
+    username_value="$(ini_get "$section" "username")"
+    hostname_value="$(ini_get "$section" "hostname")"
+    port_value="$(ini_get "$section" "port")"
+    auth_type_value="$(ini_get "$section" "auth_type")"
+    auth_value_value="$(ini_get "$section" "auth_value" || true)"
+
+    if ! auth_type_value="$(normalize_auth_type "$auth_type_value")"; then
+        err "未知认证类型: $auth_type_value"
+        return 1
+    fi
+
+    if [[ "$auth_type_value" == "password_prompt" ]]; then
+        auth_value_value=""
+    fi
+
+    out_username_ref="$username_value"
+    out_hostname_ref="$hostname_value"
+    out_port_ref="$port_value"
+    out_auth_type_ref="$auth_type_value"
+    out_auth_value_ref="$auth_value_value"
+}
+
+add_ssh_config() {
+    local section username hostname port auth_type auth_value
+
+    print_title "添加新配置"
+    prompt_for_section_name section
+    prompt_for_username username "root"
+    prompt_for_hostname hostname
+    prompt_for_port port "22"
+    prompt_for_auth_settings auth_type auth_value
+
+    ini_set_section "$section" "$username" "$hostname" "$port" "$auth_type" "$auth_value"
     info "已保存配置 [$section]"
 }
 
 display_section_brief() {
-    local section="$1" u h p
-    u="$(ini_get "$section" "username")"
-    h="$(ini_get "$section" "hostname")"
-    p="$(ini_get "$section" "port")"
-    printf "[%s] %s@%s:%s\n" "$section" "$u" "$h" "$p"
+    local section="$1"
+    local username hostname port auth_type auth_label auth_color
+
+    username="$(ini_get "$section" "username" || true)"
+    hostname="$(ini_get "$section" "hostname" || true)"
+    port="$(ini_get "$section" "port" || true)"
+    auth_type="$(ini_get "$section" "auth_type" || true)"
+
+    if auth_type="$(normalize_auth_type "$auth_type" 2>/dev/null)"; then
+        auth_label="$(auth_type_label "$auth_type")"
+        auth_color="$(auth_type_color "$auth_type")"
+    else
+        auth_label="未知认证"
+        auth_color="$C_BOLD_RED"
+    fi
+
+    printf '%b[%s]%b %b%s@%s:%s%b  %b%s%b\n' \
+        "$C_BOLD_WHITE" "$section" "$C_RESET" \
+        "$C_BOLD_CYAN" "$username" "$hostname" "$port" "$C_RESET" \
+        "$auth_color" "$auth_label" "$C_RESET"
 }
 
 SELECTED_SECTION=""
 select_section() {
-    local prompt="${1:-输入编号:}" sections=()
-    while IFS= read -r s; do sections+=("$s"); done < <(list_sections)
-    [[ ${#sections[@]} -eq 0 ]] && { err "没有配置可选"; return 1; }
+    local prompt="${1:-输入编号}"
+    local sections=()
+    local idx
+
+    while IFS= read -r s; do
+        sections+=("$s")
+    done < <(list_sections)
+
+    [[ ${#sections[@]} -gt 0 ]] || {
+        err "没有配置可选"
+        return 1
+    }
+
+    print_title "选择配置"
     for i in "${!sections[@]}"; do
-        printf "%3d) " $((i+1))
+        printf '%b%3d%b) ' "$C_BOLD_MAGENTA" $((i + 1)) "$C_RESET"
         display_section_brief "${sections[$i]}"
     done
+
     while true; do
-        read -rp "$prompt (回车/q返回): " idx
+        prompt_text idx "$prompt（回车/q 返回）"
         [[ -z "$idx" || "$idx" =~ ^[qQ]$ ]] && return 1
-        if [[ "$idx" =~ ^[0-9]+$ ]] && ((idx>=1 && idx<=${#sections[@]})); then
-            SELECTED_SECTION="${sections[$((idx-1))]}"
+        if [[ "$idx" =~ ^[0-9]+$ ]] && (( idx >= 1 && idx <= ${#sections[@]} )); then
+            SELECTED_SECTION="${sections[$((idx - 1))]}"
             return 0
         fi
         err "无效输入"
     done
 }
 
+build_connection_options() {
+    local -n out_ref="$1"
+    out_ref=(
+        -o ConnectTimeout=10
+        -o ServerAliveInterval=30
+        -o ServerAliveCountMax=3
+        -o StrictHostKeyChecking=accept-new
+        -o UpdateHostKeys=yes
+    )
+}
+
+show_connection_banner() {
+    local protocol="$1"
+    local section="$2"
+    local username="$3"
+    local hostname="$4"
+    local port="$5"
+    local auth_type="$6"
+    local auth_label
+    local auth_color
+
+    auth_label="$(auth_type_label "$auth_type")"
+    auth_color="$(auth_type_color "$auth_type")"
+
+    print_title "准备建立 ${protocol} 连接"
+    echo -e "${C_DIM}配置:${C_RESET} [${section}]"
+    echo -e "${C_DIM}目标:${C_RESET} ${C_BOLD_WHITE}${username}@${hostname}:${port}${C_RESET}"
+    echo -e "${C_DIM}认证:${C_RESET} ${auth_color}${auth_label}${C_RESET}"
+}
+
+resolve_password_for_session() {
+    local -n out_ref="$1"
+    local auth_type="$2"
+    local auth_value="$3"
+    local protocol_label="$4"
+    local value
+
+    if [[ "$auth_type" == "password_prompt" ]]; then
+        prompt_secret value "${protocol_label} 密码（不显示）"
+    else
+        value="$auth_value"
+        warn "正在使用本地已保存密码进行 ${protocol_label} 连接"
+    fi
+
+    [[ -n "$value" ]] || {
+        err "密码不能为空"
+        return 1
+    }
+
+    out_ref="$value"
+}
+
+report_connection_failure() {
+    local protocol="$1"
+    local exit_code="$2"
+
+    case "$exit_code" in
+        5)
+            err "${protocol} 认证失败：密码可能不正确"
+            ;;
+        6)
+            err "${protocol} 连接失败：主机指纹未被接受或校验失败"
+            ;;
+        255)
+            err "${protocol} 连接失败：可能是密码/密钥错误、网络不可达，或主机指纹异常"
+            ;;
+        *)
+            err "${protocol} 连接失败，退出码: ${exit_code}"
+            ;;
+    esac
+    note "已返回主菜单，可修改配置后重试。"
+}
+
 ssh_connect_section() {
     local section="$1"
-    local u h p t v
-    u=$(ini_get "$section" "username")
-    h=$(ini_get "$section" "hostname")
-    p=$(ini_get "$section" "port")
-    t=$(ini_get "$section" "auth_type")
-    v=$(ini_get "$section" "auth_value")
-    echo -e "${C_BOLD_BLUE}正在连接: ${C_BOLD_WHITE}$u@$h:$p${C_RESET}"
-    if [[ "$t" == "password" ]]; then
-        sshpass -p "$v" ssh -o StrictHostKeyChecking=no -p "$p" "$u@$h"
+    local username hostname port auth_type auth_value password exit_code
+    local -a connection_opts
+
+    build_connection_options connection_opts
+    load_section_config "$section" username hostname port auth_type auth_value || return 1
+    show_connection_banner "SSH" "$section" "$username" "$hostname" "$port" "$auth_type"
+
+    if [[ "$auth_type" == "key" ]]; then
+        auth_value="$(expand_path "$auth_value")"
+        [[ -f "$auth_value" && -r "$auth_value" ]] || {
+            err "私钥文件不存在或不可读: $auth_value"
+            return 1
+        }
+        if ssh "${connection_opts[@]}" -i "$auth_value" -p "$port" "$username@$hostname"; then
+            return 0
+        else
+            exit_code=$?
+            report_connection_failure "SSH" "$exit_code"
+            return 1
+        fi
+    fi
+
+    ensure_sshpass || return 1
+    resolve_password_for_session password "$auth_type" "$auth_value" "SSH" || return 1
+    if SSHPASS="$password" sshpass -e ssh "${connection_opts[@]}" -p "$port" "$username@$hostname"; then
+        return 0
     else
-        ssh -i "$v" -o StrictHostKeyChecking=no -p "$p" "$u@$h"
+        exit_code=$?
+        report_connection_failure "SSH" "$exit_code"
+        return 1
     fi
 }
 
-connect_flow() {
+sftp_connect_section() {
+    local section="$1"
+    local username hostname port auth_type auth_value password exit_code
+    local -a connection_opts
+
+    build_connection_options connection_opts
+    load_section_config "$section" username hostname port auth_type auth_value || return 1
+    show_connection_banner "SFTP" "$section" "$username" "$hostname" "$port" "$auth_type"
+
+    if [[ "$auth_type" == "key" ]]; then
+        auth_value="$(expand_path "$auth_value")"
+        [[ -f "$auth_value" && -r "$auth_value" ]] || {
+            err "私钥文件不存在或不可读: $auth_value"
+            return 1
+        }
+        if sftp "${connection_opts[@]}" -i "$auth_value" -P "$port" "$username@$hostname"; then
+            return 0
+        else
+            exit_code=$?
+            report_connection_failure "SFTP" "$exit_code"
+            return 1
+        fi
+    fi
+
+    ensure_sshpass || return 1
+    resolve_password_for_session password "$auth_type" "$auth_value" "SFTP" || return 1
+    if SSHPASS="$password" sshpass -e sftp "${connection_opts[@]}" -P "$port" "$username@$hostname"; then
+        return 0
+    else
+        exit_code=$?
+        report_connection_failure "SFTP" "$exit_code"
+        return 1
+    fi
+}
+
+ssh_flow() {
     ensure_config_nonempty || return 0
-    select_section "输入要连接的配置编号:" || return 0
-    ssh_connect_section "$SELECTED_SECTION"
+    select_section "输入要 SSH 连接的编号" || return 0
+    ssh_connect_section "$SELECTED_SECTION" || return 0
+    return 0
+}
+
+sftp_flow() {
+    ensure_config_nonempty || return 0
+    select_section "输入要 SFTP 连接的编号" || return 0
+    sftp_connect_section "$SELECTED_SECTION" || return 0
+    return 0
 }
 
 edit_config() {
+    local old username hostname port auth_type auth_value
+    local new_section new_username new_hostname new_port new_auth_type new_auth_value
+
     ensure_config_nonempty || return 0
-    select_section "输入要编辑的配置编号:" || return 0
+    select_section "输入要编辑的配置编号" || return 0
+    old="$SELECTED_SECTION"
 
-    local old="$SELECTED_SECTION"
-    local u h p t v
+    load_section_config "$old" username hostname port auth_type auth_value || {
+        warn "检测到当前配置存在异常，将按密码(连接时输入)重新设置认证"
+        username="$(ini_get "$old" "username" || true)"
+        hostname="$(ini_get "$old" "hostname" || true)"
+        port="$(ini_get "$old" "port" || true)"
+        auth_type="password_prompt"
+        auth_value=""
+    }
 
-    u=$(ini_get "$old" "username")
-    h=$(ini_get "$old" "hostname")
-    p=$(ini_get "$old" "port")
-    t=$(ini_get "$old" "auth_type")
-    v=$(ini_get "$old" "auth_value")
+    print_title "编辑配置 [$old]"
+    prompt_for_section_name new_section "$old"
+    prompt_for_username new_username "$username"
+    prompt_for_hostname new_hostname "$hostname"
+    prompt_for_port new_port "$port"
+    prompt_for_auth_settings new_auth_type new_auth_value "$auth_type" "$auth_value"
 
-    while true; do
-        read -rp "配置名称 [$old]: " new
-        new=${new:-$old}
-        if [[ "$new" != "$old" ]] && list_sections | grep -qx "$new"; then
-            err "配置名已存在，请重新输入"
-            continue
-        fi
-        break
-    done
-
-    read -rp "用户名 [$u]: " nu; nu=${nu:-$u}
-    read -rp "主机 [$h]: " nh; nh=${nh:-$h}
-    read -rp "端口 [$p]: " np; np=${np:-$p}
-    read -rp "认证类型 p/k [$t]: " at; at=${at:-$t}
-
-    local nv auth_type auth_value
-    if [[ "$at" == "k" ]]; then
-        read -rp "私钥路径 [$v]: " nv; nv=${nv:-$v}
-        auth_type="key"; auth_value="$nv"
-    else
-        read -rsp "密码（留空则不变）: " pw; echo
-        auth_type="password"; auth_value="${pw:-$v}"
-    fi
-
-    if [[ "$new" != "$old" ]]; then
+    if [[ "$new_section" != "$old" ]]; then
         ini_delete_section "$old"
     fi
 
-    ini_set_section "$new" "$nu" "$nh" "$np" "$auth_type" "$auth_value"
-    info "已更新配置 [$new]"
+    ini_set_section "$new_section" "$new_username" "$new_hostname" "$new_port" "$new_auth_type" "$new_auth_value"
+    info "已更新配置 [$new_section]"
 }
 
 delete_ssh_config() {
+    local sec
+
     ensure_config_nonempty || return 0
-    select_section "输入要删除的配置编号:" || return 0
-    local sec="$SELECTED_SECTION"
-    read -rp "确认删除 [$sec] ? (y/N): " yn
-    [[ "$yn" =~ ^[yY]$ ]] && { ini_delete_section "$sec"; info "已删除 $sec"; } || info "已取消"
+    select_section "输入要删除的配置编号" || return 0
+    sec="$SELECTED_SECTION"
+
+    if prompt_yes_no "确认删除 [$sec] ? [y/N]: " "N"; then
+        ini_delete_section "$sec"
+        info "已删除 $sec"
+    else
+        info "已取消"
+    fi
 }
 
 main() {
-    check_dependencies
+    local choice
+
+    init_storage
+    check_openssh_tools
     install_qssh
+
     while true; do
         print_menu
-        read -rp "请输入 (0-4): " choice
+        prompt_text choice "请输入菜单编号"
         case "$choice" in
             1) add_ssh_config ;;
-            2) connect_flow ;;
-            3) edit_config ;;
-            4) delete_ssh_config ;;
+            2) ssh_flow ;;
+            3) sftp_flow ;;
+            4) edit_config ;;
+            5) delete_ssh_config ;;
             0) info "退出"; exit 0 ;;
-            *) warn "无效输入" ;;
+            *) warn "无效输入，请输入 0-5" ;;
         esac
     done
 }
 
-main
+init_storage
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main
+fi
