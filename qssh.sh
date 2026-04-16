@@ -58,7 +58,7 @@ print_title() {
 
 show_stats_line() {
     local count
-    count="$(list_sections | awk 'NF {c++} END {print c+0}')"
+    count="$(list_sections | grep -c . || true)"
     echo -e "${C_DIM}配置文件:${C_RESET} ${CONFIG_FILE}  ${C_DIM}配置数:${C_RESET} ${count}"
 }
 
@@ -132,6 +132,20 @@ expand_path() {
     fi
 }
 
+trim_trailing_blank_lines() {
+    local file="$1"
+    if [[ ! -s "$file" ]]; then
+        return 0
+    fi
+    local content
+    content="$(<"$file")"
+    if [[ -n "$content" ]]; then
+        printf '%s\n' "$content" > "$file"
+    else
+        : > "$file"
+    fi
+}
+
 is_valid_section_name() {
     [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]
 }
@@ -180,7 +194,7 @@ auth_type_color() {
 
 section_exists() {
     local section="$1"
-    list_sections | grep -Fxq -- "$section"
+    awk -v s="[$section]" '$0 == s { found=1; exit } END { exit !found }' "$CONFIG_FILE"
 }
 
 assert_single_line_value() {
@@ -264,6 +278,27 @@ ini_get() {
     return 1
 }
 
+ini_get_all() {
+    local target_section="$1"
+    local line cur_section in_section=0
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ "$line" =~ ^\[(.*)\]$ ]]; then
+            cur_section="${BASH_REMATCH[1]}"
+            if [[ "$cur_section" == "$target_section" ]]; then
+                in_section=1
+            elif [[ $in_section -eq 1 ]]; then
+                break
+            fi
+            continue
+        fi
+        if [[ $in_section -eq 1 && "$line" =~ ^[[:space:]]*([^[:space:]=]+)[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+            printf '%s=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+        fi
+    done < "$CONFIG_FILE"
+}
+
 ini_set_section() {
     local section="$1"
     local username="$2"
@@ -283,6 +318,8 @@ ini_set_section() {
     assert_single_line_value "认证值" "$auth_value" || return 1
 
     tmp="$(mktemp)"
+    # shellcheck disable=SC2064
+    trap "rm -f '$tmp'" RETURN
     while IFS= read -r line || [[ -n "$line" ]]; do
         line_orig="$line"
         line="${line%$'\r'}"
@@ -292,6 +329,8 @@ ini_set_section() {
         fi
         [[ $in_section -eq 0 ]] && printf '%s\n' "$line_orig" >> "$tmp"
     done < "$CONFIG_FILE"
+
+    trim_trailing_blank_lines "$tmp"
 
     {
         printf '[%s]\n' "$section"
@@ -313,6 +352,8 @@ ini_delete_section() {
     local in_section=0
 
     tmp="$(mktemp)"
+    # shellcheck disable=SC2064
+    trap "rm -f '$tmp'" RETURN
     while IFS= read -r line || [[ -n "$line" ]]; do
         line_orig="$line"
         line="${line%$'\r'}"
@@ -322,6 +363,8 @@ ini_delete_section() {
         fi
         [[ $in_section -eq 0 ]] && printf '%s\n' "$line_orig" >> "$tmp"
     done < "$CONFIG_FILE"
+
+    trim_trailing_blank_lines "$tmp"
 
     mv "$tmp" "$CONFIG_FILE"
     chmod 600 "$CONFIG_FILE"
@@ -552,13 +595,23 @@ load_section_config() {
     local -n out_port_ref="$4"
     local -n out_auth_type_ref="$5"
     local -n out_auth_value_ref="$6"
-    local username_value hostname_value port_value auth_type_value auth_value_value
+    local username_value="" hostname_value="" port_value="" auth_type_value="" auth_value_value=""
+    local key val
 
-    username_value="$(ini_get "$section" "username")"
-    hostname_value="$(ini_get "$section" "hostname")"
-    port_value="$(ini_get "$section" "port")"
-    auth_type_value="$(ini_get "$section" "auth_type")"
-    auth_value_value="$(ini_get "$section" "auth_value" || true)"
+    while IFS='=' read -r key val; do
+        case "$key" in
+            username) username_value="$val" ;;
+            hostname) hostname_value="$val" ;;
+            port) port_value="$val" ;;
+            auth_type) auth_type_value="$val" ;;
+            auth_value) auth_value_value="$val" ;;
+        esac
+    done < <(ini_get_all "$section")
+
+    if [[ -z "$username_value" || -z "$hostname_value" || -z "$port_value" || -z "$auth_type_value" ]]; then
+        err "配置 [$section] 不完整，缺少必要字段"
+        return 1
+    fi
 
     if ! auth_type_value="$(normalize_auth_type "$auth_type_value")"; then
         err "未知认证类型: $auth_type_value"
@@ -592,12 +645,17 @@ add_ssh_config() {
 
 display_section_brief() {
     local section="$1"
-    local username hostname port auth_type auth_label auth_color
+    local username="" hostname="" port="" auth_type="" auth_label auth_color
+    local key val
 
-    username="$(ini_get "$section" "username" || true)"
-    hostname="$(ini_get "$section" "hostname" || true)"
-    port="$(ini_get "$section" "port" || true)"
-    auth_type="$(ini_get "$section" "auth_type" || true)"
+    while IFS='=' read -r key val; do
+        case "$key" in
+            username) username="$val" ;;
+            hostname) hostname="$val" ;;
+            port) port="$val" ;;
+            auth_type) auth_type="$val" ;;
+        esac
+    done < <(ini_get_all "$section")
 
     if auth_type="$(normalize_auth_type "$auth_type" 2>/dev/null)"; then
         auth_label="$(auth_type_label "$auth_type")"
@@ -613,9 +671,9 @@ display_section_brief() {
         "$auth_color" "$auth_label" "$C_RESET"
 }
 
-SELECTED_SECTION=""
 select_section() {
-    local prompt="${1:-输入编号}"
+    local -n _select_out_ref="$1"
+    local prompt="${2:-输入编号}"
     local sections=()
     local idx
 
@@ -638,7 +696,7 @@ select_section() {
         prompt_text idx "$prompt（回车/q 返回）"
         [[ -z "$idx" || "$idx" =~ ^[qQ]$ ]] && return 1
         if [[ "$idx" =~ ^[0-9]+$ ]] && (( idx >= 1 && idx <= ${#sections[@]} )); then
-            SELECTED_SECTION="${sections[$((idx - 1))]}"
+            _select_out_ref="${sections[$((idx - 1))]}"
             return 0
         fi
         err "无效输入"
@@ -789,26 +847,28 @@ sftp_connect_section() {
 }
 
 ssh_flow() {
+    local section
     ensure_config_nonempty || return 0
-    select_section "输入要 SSH 连接的编号" || return 0
-    ssh_connect_section "$SELECTED_SECTION" || return 0
+    select_section section "输入要 SSH 连接的编号" || return 0
+    ssh_connect_section "$section" || return 0
     return 0
 }
 
 sftp_flow() {
+    local section
     ensure_config_nonempty || return 0
-    select_section "输入要 SFTP 连接的编号" || return 0
-    sftp_connect_section "$SELECTED_SECTION" || return 0
+    select_section section "输入要 SFTP 连接的编号" || return 0
+    sftp_connect_section "$section" || return 0
     return 0
 }
 
 edit_config() {
-    local old username hostname port auth_type auth_value
+    local section old username hostname port auth_type auth_value
     local new_section new_username new_hostname new_port new_auth_type new_auth_value
 
     ensure_config_nonempty || return 0
-    select_section "输入要编辑的配置编号" || return 0
-    old="$SELECTED_SECTION"
+    select_section section "输入要编辑的配置编号" || return 0
+    old="$section"
 
     load_section_config "$old" username hostname port auth_type auth_value || {
         warn "检测到当前配置存在异常，将按密码(连接时输入)重新设置认证"
@@ -826,35 +886,94 @@ edit_config() {
     prompt_for_port new_port "$port"
     prompt_for_auth_settings new_auth_type new_auth_value "$auth_type" "$auth_value"
 
+    if ! ini_set_section "$new_section" "$new_username" "$new_hostname" "$new_port" "$new_auth_type" "$new_auth_value"; then
+        err "保存配置失败"
+        return 1
+    fi
     if [[ "$new_section" != "$old" ]]; then
         ini_delete_section "$old"
     fi
-
-    ini_set_section "$new_section" "$new_username" "$new_hostname" "$new_port" "$new_auth_type" "$new_auth_value"
     info "已更新配置 [$new_section]"
 }
 
 delete_ssh_config() {
-    local sec
+    local section
 
     ensure_config_nonempty || return 0
-    select_section "输入要删除的配置编号" || return 0
-    sec="$SELECTED_SECTION"
+    select_section section "输入要删除的配置编号" || return 0
 
-    if prompt_yes_no "确认删除 [$sec] ? [y/N]: " "N"; then
-        ini_delete_section "$sec"
-        info "已删除 $sec"
+    if prompt_yes_no "确认删除 [$section] ? [y/N]: " "N"; then
+        ini_delete_section "$section"
+        info "已删除 $section"
     else
         info "已取消"
     fi
 }
 
+list_configs() {
+    ensure_config_nonempty || return 0
+    local sections=()
+    while IFS= read -r s; do
+        sections+=("$s")
+    done < <(list_sections)
+
+    print_title "配置列表"
+    for s in "${sections[@]}"; do
+        printf '  '
+        display_section_brief "$s"
+    done
+}
+
+show_usage() {
+    cat <<EOF
+用法: qssh [命令] [参数]
+
+命令:
+  ssh [名称]    SSH 连接（可指定配置名直连）
+  sftp [名称]   SFTP 连接（可指定配置名直连）
+  add           添加配置
+  edit          编辑配置
+  delete        删除配置
+  list          列出所有配置
+  help          显示帮助信息
+
+无参数运行进入交互式菜单。
+EOF
+}
+
 main() {
     local choice
 
-    init_storage
     check_openssh_tools
     install_qssh
+
+    if [[ $# -gt 0 ]]; then
+        case "$1" in
+            ssh)
+                if [[ -n "${2:-}" ]]; then
+                    section_exists "$2" || { err "配置 [$2] 不存在"; exit 1; }
+                    ssh_connect_section "$2"
+                else
+                    ssh_flow
+                fi
+                ;;
+            sftp)
+                if [[ -n "${2:-}" ]]; then
+                    section_exists "$2" || { err "配置 [$2] 不存在"; exit 1; }
+                    sftp_connect_section "$2"
+                else
+                    sftp_flow
+                fi
+                ;;
+            add) add_ssh_config ;;
+            edit) edit_config ;;
+            delete|rm) delete_ssh_config ;;
+            list|ls) list_configs ;;
+            help|-h|--help) show_usage ;;
+            *) err "未知命令: $1"; show_usage; exit 1 ;;
+        esac
+        return 0
+    fi
 
     while true; do
         print_menu
@@ -874,5 +993,5 @@ main() {
 init_storage
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    main
+    main "$@"
 fi
