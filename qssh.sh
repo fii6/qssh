@@ -910,70 +910,11 @@ delete_ssh_config() {
     fi
 }
 
-list_configs() {
-    ensure_config_nonempty || return 0
-    local sections=()
-    while IFS= read -r s; do
-        sections+=("$s")
-    done < <(list_sections)
-
-    print_title "配置列表"
-    for s in "${sections[@]}"; do
-        printf '  '
-        display_section_brief "$s"
-    done
-}
-
-show_usage() {
-    cat <<EOF
-用法: qssh [命令] [参数]
-
-命令:
-  ssh [名称]    SSH 连接（可指定配置名直连）
-  sftp [名称]   SFTP 连接（可指定配置名直连）
-  add           添加配置
-  edit          编辑配置
-  delete        删除配置
-  list          列出所有配置
-  help          显示帮助信息
-
-无参数运行进入交互式菜单。
-EOF
-}
-
 main() {
     local choice
 
     check_openssh_tools
     install_qssh
-
-    if [[ $# -gt 0 ]]; then
-        case "$1" in
-            ssh)
-                if [[ -n "${2:-}" ]]; then
-                    section_exists "$2" || { err "配置 [$2] 不存在"; exit 1; }
-                    ssh_connect_section "$2"
-                else
-                    ssh_flow
-                fi
-                ;;
-            sftp)
-                if [[ -n "${2:-}" ]]; then
-                    section_exists "$2" || { err "配置 [$2] 不存在"; exit 1; }
-                    sftp_connect_section "$2"
-                else
-                    sftp_flow
-                fi
-                ;;
-            add) add_ssh_config ;;
-            edit) edit_config ;;
-            delete|rm) delete_ssh_config ;;
-            list|ls) list_configs ;;
-            help|-h|--help) show_usage ;;
-            *) err "未知命令: $1"; show_usage; exit 1 ;;
-        esac
-        return 0
-    fi
 
     while true; do
         print_menu
@@ -993,5 +934,5 @@ main() {
 init_storage
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    main "$@"
+    main
 fi

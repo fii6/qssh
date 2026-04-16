@@ -2,20 +2,19 @@
 
 > Termux 下的交互式 SSH / SFTP 快捷连接工具。
 
-`qssh` 是一个面向 **Android Termux** 的 Bash 小工具，用来把常用远程主机整理成可复用配置，通过菜单或命令行快速发起 **SSH** 或 **SFTP** 连接。
+`qssh` 是一个面向 **Android Termux** 的 Bash 小工具，用来把常用远程主机整理成可复用配置，通过交互式菜单快速发起 **SSH** 或 **SFTP** 连接。
 
 适合这样的场景：
 
 - 手机上经常连多台服务器
 - 不想每次重复输入主机、端口、用户名
 - 想在同一套配置里同时支持 SSH 与 SFTP
-- 需要命令行直连，也想保留交互式菜单
 
 ---
 
 ## 特性
 
-- 支持 **交互式菜单** 和 **CLI 命令行** 两种使用方式
+- 交互式菜单操作
 - SSH / SFTP 连接
 - 密钥认证 / 密码认证（连接时输入或保存到本地）
 - 配置列表展示主机、端口、认证方式
@@ -57,23 +56,7 @@ pkg update && pkg install openssh sshpass
 
 ## 使用方式
 
-### CLI 命令行模式
-
-```bash
-qssh ssh myserver          # 直连指定配置
-qssh sftp myserver         # SFTP 直连指定配置
-qssh ssh                   # 交互选择后 SSH 连接
-qssh sftp                  # 交互选择后 SFTP 连接
-qssh add                   # 添加配置
-qssh edit                  # 编辑配置
-qssh delete                # 删除配置
-qssh list                  # 列出所有配置
-qssh help                  # 显示帮助
-```
-
-### 交互式菜单模式
-
-直接运行 `qssh`（不带参数）进入交互菜单：
+运行 `qssh` 进入交互菜单：
 
 ```text
 1) 添加配置      新建连接配置
@@ -180,7 +163,7 @@ auth_value =
 bash test_qssh.sh
 ```
 
-当前测试覆盖（14 个用例）：
+当前测试覆盖（11 个用例）：
 
 - 菜单颜色输出
 - 添加配置（保存密码 / 连接时输入密码）
@@ -188,11 +171,8 @@ bash test_qssh.sh
 - SSH 连接链路（已保存密码 / 连接时输入密码）
 - SFTP 连接链路（已保存密码 / 连接时输入密码）
 - SSH 认证失败后返回主菜单
-- CLI 直连模式
-- CLI 列出配置
 - 不完整配置的错误处理
 - 多次编辑后无空行堆积
-- 不存在的配置名报错
 
 ---
 
