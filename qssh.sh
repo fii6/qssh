@@ -378,12 +378,12 @@ print_menu() {
     echo
     print_title "qssh · SSH / SFTP 快捷连接"
     show_stats_line
-    print_menu_item "$C_BOLD_GREEN" "1" "添加配置" "新建连接配置"
-    print_menu_item "$C_BOLD_CYAN" "2" "SSH 连接" "打开远程终端"
-    print_menu_item "$C_BOLD_MAGENTA" "3" "SFTP 连接" "进入文件传输会话"
-    print_menu_item "$C_BOLD_WHITE" "4" "编辑配置" "修改主机、端口、认证"
-    print_menu_item "$C_BOLD_RED" "5" "删除配置" "移除已有配置"
-    print_menu_item "$C_BOLD_BLUE" "0" "退出" "结束程序"
+    print_menu_item "$C_BOLD_GREEN" "1" "添加配置"
+    print_menu_item "$C_BOLD_CYAN" "2" "SSH 连接"
+    print_menu_item "$C_BOLD_MAGENTA" "3" "SFTP 连接"
+    print_menu_item "$C_BOLD_WHITE" "4" "编辑配置"
+    print_menu_item "$C_BOLD_RED" "5" "删除配置"
+    print_menu_item "$C_BOLD_BLUE" "0" "退出"
 }
 
 ensure_config_nonempty() {
